@@ -142,10 +142,19 @@ fetch('relay-config.json',{cache:'no-store'}).then(r=>r.ok?r.json():{}).catch(()
   if(window.GLADIO_RELAY)fetch(window.GLADIO_RELAY.replace(/^ws/,'http')+'/',{mode:'no-cors',cache:'no-store'}).catch(()=>{});
   begin();
 });
-function showGame(){if(!instance||!window.__gladioReady)return;cover.hidden=true;canvas.focus();}
+function showGame(){if(!instance||!window.__gladioReady)return;cover.hidden=true;canvas.focus();refreshScreen(300);refreshScreen(2500);}
+// Some PCs show a solid black or white picture after loading until the screen is resized. Do that resize automatically:
+// render one step smaller for a moment, so the browser and the game build fresh screen buffers.
+let refreshTimer=0;
+function refreshScreen(delay){setTimeout(()=>{
+  const m=instance&&instance.Module;if(!m)return;
+  m.devicePixelRatio=computeDpr()*.97;clearTimeout(refreshTimer);refreshTimer=setTimeout(applyDpr,250);
+},delay);}
+// F8 does the same by hand if the picture is ever stuck.
+window.addEventListener('keydown',event=>{if(event.code==='F8')refreshScreen(0);},true);
 window.addEventListener('gladio-ready',showGame);
 window.addEventListener('gladio-startup-error',event=>fail(event.detail));
-document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement)lockKeys();applyDpr();});
+document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement)lockKeys();applyDpr();if(!cover.hidden)return;refreshScreen(700);});
 // Keep the render resolution under the cap when the window grows (fullscreen, resize).
 function applyDpr(){const m=instance&&instance.Module;if(!m)return;const v=computeDpr();if(Math.abs((m.devicePixelRatio||0)-v)>.01)m.devicePixelRatio=v;}
 window.addEventListener('resize',applyDpr);
