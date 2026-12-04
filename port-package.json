@@ -1,0 +1,56 @@
+{
+ "status": "Verified",
+ "buildId": "preview-nolto-58",
+ "dataParts": [
+  {
+   "name": "Preview.data.part00",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part01",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part02",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part03",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part04",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part05",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part06",
+   "bytes": 90000000
+  },
+  {
+   "name": "Preview.data.part07",
+   "bytes": 48289301
+  }
+ ],
+ "files": [
+  {
+   "path": "Build/Preview.loader.js",
+   "sourceBytes": 26892
+  },
+  {
+   "path": "Build/Preview.framework.js",
+   "sourceBytes": 506942
+  },
+  {
+   "path": "Build/Preview.wasm",
+   "sourceBytes": 84473120
+  },
+  {
+   "path": "Build/Preview.data",
+   "sourceBytes": 678289301
+  }
+ ]
+}

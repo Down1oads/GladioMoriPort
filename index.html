@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Gladio Mori</title><script src="gladio-rtc.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#fff;font:15px/1.4 "Comic Sans MS","Comic Sans","Comic Neue","Chalkboard SE","Comic Relief",cursive}
+#game{position:fixed;inset:0;background:#000}
+canvas{width:100%;height:100%;display:block;outline:none}
+#cover{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;padding:2rem;background:#000}
+.card{width:min(36rem,100%)}
+h1{font:700 1rem "Comic Sans MS","Comic Sans","Comic Neue","Chalkboard SE","Comic Relief",cursive;letter-spacing:.5em;margin:0 0 2rem;text-transform:uppercase;color:#fff}
+.row{margin:0 0 1.15rem}
+.line{display:flex;justify-content:space-between;gap:1rem;white-space:nowrap}
+.name{overflow:hidden;text-overflow:ellipsis}
+.size{color:#aaa;font-variant-numeric:tabular-nums}
+.bar{height:2px;background:#333;margin-top:.45rem}
+.bar i{display:block;height:100%;width:0;background:#fff}
+.total{margin-top:2rem;padding-top:1rem;border-top:1px solid #333}
+.total .size{color:#fff}
+#status{min-height:1.4em;margin:1rem 0 0;color:#aaa}
+#error{color:#fff;white-space:pre-wrap;max-height:40vh;overflow:auto;font-size:.8rem;border:1px solid #fff;padding:.8rem}
+button{font:inherit;cursor:pointer;border:1px solid #fff;background:#000;color:#fff;padding:.6rem 1.6rem;margin-top:1rem}
+button:hover{background:#fff;color:#000}
+[hidden]{display:none!important}
+</style></head>
+<body><main id="game"><canvas id="unity-canvas" tabindex="0" aria-label="Gladio Mori"></canvas>
+<section id="cover"><div class="card"><h1>Gladio Mori</h1><div id="rows"></div><div class="row total"><div class="line"><span class="name">total</span><span class="size" id="total">0 MB</span></div><div class="bar"><i id="totalbar"></i></div></div><p id="status"></p><p id="error" role="alert" hidden></p><button id="retry" hidden>Reload</button></div></section>
+</main>
+<script>
+const canvas=document.getElementById('unity-canvas'),cover=document.getElementById('cover'),status=document.getElementById('status'),error=document.getElementById('error'),retry=document.getElementById('retry'),rowsBox=document.getElementById('rows'),totalText=document.getElementById('total'),totalBar=document.getElementById('totalbar');
+const query=new URLSearchParams(location.search);
+const build='Build/';let instance;
+// Render resolution is capped (default 1920 px wide) so large monitors do not multiply the GPU work; ?maxw=2560 raises it.
+const maxWidth=Number(query.get('maxw'))||1920;
+function computeDpr(){return Math.max(.5,Math.min(window.devicePixelRatio||1,1.5,maxWidth/Math.max(window.innerWidth,1)));}
+const dpr=computeDpr();
+const config={dataUrl:build+'Preview.data?v=preview-nolto-58',frameworkUrl:build+'Preview.framework.js?v=preview-nolto-58',codeUrl:build+'Preview.wasm?v=preview-nolto-58',streamingAssetsUrl:'StreamingAssets',companyName:"Plebeian Studio",productName:"Gladio Mori Demo Web Port",productVersion:"1.0.4",devicePixelRatio:dpr,matchWebGLToCanvasSize:true,showBanner:(message,type)=>{if(type==='error')fail(message);else console.warn(message);}};
+function fail(message){cover.hidden=false;error.hidden=false;error.textContent=String(message);status.textContent='';retry.hidden=false;retry.onclick=()=>location.reload();window.__gladioError=String(message);}
+// ---- download list: every file the game fetches, with real byte counts ----
+const files=new Map(); // name -> {name,total,loaded,done,...}
+const mb=n=>(n/1048576).toFixed(n<10485760?2:1)+' MB';
+function fileRow(name){
+  let f=files.get(name);if(f)return f;
+  const el=document.createElement('div');el.className='row';
+  el.innerHTML='<div class="line"><span class="name"></span><span class="size"></span></div><div class="bar"><i></i></div>';
+  el.querySelector('.name').textContent=name;rowsBox.appendChild(el);
+  f={name,total:0,loaded:0,done:false,size:el.querySelector('.size'),bar:el.querySelector('i')};files.set(name,f);return f;
+}
+function paint(){
+  let loaded=0,total=0;
+  for(const f of files.values()){
+    const t=f.total||f.loaded;loaded+=f.loaded;total+=t;
+    f.size.textContent=f.done?mb(f.loaded):(f.total?mb(f.loaded)+' / '+mb(f.total):mb(f.loaded));
+    f.bar.style.width=(f.done?100:f.total?Math.min(100,f.loaded/f.total*100):0)+'%';
+  }
+  totalText.textContent=mb(loaded)+(total?' / '+mb(total):'');
+  totalBar.style.width=(total?Math.min(100,loaded/total*100):0)+'%';
+}
+// Expected decoded sizes come from the package manifest when present (the files travel Brotli-compressed).
+const expected=new Map();
+fetch('port-package.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(m=>{
+  if(!m||!m.files)return;
+  for(const f of m.files){const n=f.path.split('/').pop();expected.set(n,f.sourceBytes);fileRow(n).total=f.sourceBytes;}
+  paint();
+}).catch(()=>{});
+const nativeFetch=window.fetch.bind(window);
+
+// ---- GitHub Pages: Build/Preview.data is stored as parts (<100 MB each); answer the loader's request by streaming them in order ----
+let manifestPromise=null;
+function getManifest(){return manifestPromise||(manifestPromise=fetch('port-package.json',{cache:'no-store'}).then(r=>r.json()));}
+async function dataFromParts(init){
+  const m=await getManifest();
+  const total=m.dataParts.reduce((a,p)=>a+p.bytes,0);
+  const headers={'Content-Type':'application/octet-stream','Content-Length':String(total),'Last-Modified':'Sat, 01 Jan 2028 00:00:00 GMT','ETag':'"'+m.buildId+'"'};
+  if(init&&String(init.method||'GET').toUpperCase()==='HEAD')return new Response(null,{status:200,headers});
+  const row=fileRow('Preview.data');row.total=total;row.loaded=0;row.done=false;paint();
+  let index=0,reader=null;
+  const stream=new ReadableStream({
+    async pull(controller){
+      for(;;){
+        if(!reader){
+          if(index>=m.dataParts.length){row.done=true;row.loaded=total;paint();controller.close();return;}
+          const res=await nativeFetch('Build/'+m.dataParts[index].name+'?v='+m.buildId);
+          if(!res.ok){controller.error(new Error('Could not download '+m.dataParts[index].name+' ('+res.status+')'));return;}
+          reader=res.body.getReader();
+        }
+        const r=await reader.read();
+        if(r.done){reader=null;index++;continue;}
+        row.loaded+=r.value.length;paint();controller.enqueue(r.value);return;
+      }
+    }
+  });
+  return new Response(stream,{status:200,headers});
+}
+
+window.fetch=function(input,init){
+  const url=typeof input==='string'?input:(input&&input.url)||'';
+  if(/Build\/Preview\.data(\?|$)/.test(url))return dataFromParts(init);
+  const promise=nativeFetch(input,init);
+  if(url.indexOf('Build/')<0)return promise;
+  const name=url.split('?')[0].split('/').pop();
+  return promise.then(response=>{
+    try{
+      const f=fileRow(name);f.loaded=0;f.done=false;
+      if(!f.total)f.total=expected.get(name)||Number(response.headers.get('content-length'))||0;
+      if(response.body){
+        const reader=response.clone().body.getReader();
+        (async()=>{for(;;){const r=await reader.read();if(r.done)break;f.loaded+=r.value.length;paint();}f.done=true;f.total=f.loaded;paint();})().catch(()=>{});
+      }
+    }catch(e){}
+    return response;
+  });
+};
+function enterFullscreen(){
+  const root=document.documentElement;
+  if(!document.fullscreenElement&&root.requestFullscreen)root.requestFullscreen({navigationUI:'hide'}).then(lockKeys).catch(()=>{});
+  else lockKeys();
+}
+// In fullscreen the keyboard lock lets Esc reach the game's pause menu (hold Esc to leave fullscreen).
+function lockKeys(){try{if(navigator.keyboard&&navigator.keyboard.lock)navigator.keyboard.lock(['Escape','KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','Tab','ControlLeft']).catch(()=>{});}catch(e){}}
+// Any click on the page (loading screen or game) goes fullscreen; clicking again after leaving it re-enters.
+document.addEventListener('pointerdown',()=>{if(!document.fullscreenElement)enterFullscreen();canvas.focus();},true);
+// The download starts by itself.
+function begin(){
+  status.textContent='downloading';
+  const script=document.createElement('script');script.src=build+'Preview.loader.js';
+  script.onerror=()=>fail('Could not load the game loader. Open this build through its web server.');
+  script.onload=()=>createUnityInstance(canvas,config,value=>{if(value>=.9)status.textContent='starting';}).then(value=>{
+    instance=value;window.unityInstance=value;
+    for(const f of files.values()){f.done=true;f.loaded=f.loaded||f.total;f.total=f.loaded;}paint();
+    // The in-game Multiplayer menu joins this server (default: this page's own /game endpoint).
+    instance.SendMessage('WebPortNetwork','SetServerAddress',query.get('server')||(location.protocol==='https:'?'wss://':'ws://')+location.host+'/game');
+    status.textContent='starting';if(window.__gladioReady)showGame();
+  }).catch(fail);
+  document.body.appendChild(script);
+}
+// Online play relay (works through school/work firewalls): address from relay-config.json or ?relay=wss://...; empty = peer-to-peer WebRTC.
+fetch('relay-config.json',{cache:'no-store'}).then(r=>r.ok?r.json():{}).catch(()=>({})).then(cfg=>{
+  const relay=String(query.get('relay')||(cfg&&cfg.relay)||'').trim().replace(/\/$/,'');
+  window.GLADIO_RELAY=/^wss?:\/\//.test(relay)?relay:'';
+  // a sleeping free-tier relay needs a moment to wake: poke it while the game downloads
+  if(window.GLADIO_RELAY)fetch(window.GLADIO_RELAY.replace(/^ws/,'http')+'/',{mode:'no-cors',cache:'no-store'}).catch(()=>{});
+  begin();
+});
+function showGame(){if(!instance||!window.__gladioReady)return;cover.hidden=true;canvas.focus();}
+window.addEventListener('gladio-ready',showGame);
+window.addEventListener('gladio-startup-error',event=>fail(event.detail));
+document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement)lockKeys();applyDpr();});
+// Keep the render resolution under the cap when the window grows (fullscreen, resize).
+function applyDpr(){const m=instance&&instance.Module;if(!m)return;const v=computeDpr();if(Math.abs((m.devicePixelRatio||0)-v)>.01)m.devicePixelRatio=v;}
+window.addEventListener('resize',applyDpr);
+canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();fail('The graphics context was lost. Reload to restart the game.');});
+</script></body></html>
