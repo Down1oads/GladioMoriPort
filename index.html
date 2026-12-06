@@ -74,19 +74,37 @@ async function dataFromParts(init){
   const headers={'Content-Type':'application/octet-stream','Content-Length':String(total),'Last-Modified':'Sat, 01 Jan 2028 00:00:00 GMT','ETag':'"'+m.buildId+'"'};
   if(init&&String(init.method||'GET').toUpperCase()==='HEAD')return new Response(null,{status:200,headers});
   const row=fileRow('Preview.data');row.total=total;row.loaded=0;row.done=false;paint();
-  let index=0,reader=null;
+  // Download up to 3 parts ahead of the loader (kept in memory until it reads them) so there is no pause between parts.
+  const parts=m.dataParts.map(()=>({chunks:[],got:0,done:false,err:null,wake:null}));
+  let cur=0,next=0;const advancers=[];
+  const ping=p=>{const w=p.wake;p.wake=null;if(w)w();};
+  const worker=async()=>{
+    while(next<parts.length){
+      if(next>=cur+4){await new Promise(r=>advancers.push(r));continue;}
+      const i=next++,p=parts[i],info=m.dataParts[i];
+      for(let attempt=0;attempt<5&&!p.done;attempt++){
+        try{
+          const res=await nativeFetch('Build/'+info.name+'?v='+m.buildId,p.got?{headers:{Range:'bytes='+p.got+'-'}}:undefined);
+          if(!(res.ok||res.status===206))throw new Error('Could not download '+info.name+' ('+res.status+')');
+          if(p.got&&res.status!==206){p.chunks.length=0;row.loaded-=p.got;p.got=0;}
+          const rd=res.body.getReader();
+          for(;;){const r=await rd.read();if(r.done)break;p.chunks.push(r.value);p.got+=r.value.length;row.loaded+=r.value.length;paint();ping(p);}
+          p.done=true;
+        }catch(e){if(attempt===4)p.err=e;else await new Promise(r=>setTimeout(r,800*(attempt+1)));}
+      }
+      p.done=true;ping(p);
+    }
+  };
+  for(let w=0;w<3;w++)worker();
   const stream=new ReadableStream({
     async pull(controller){
       for(;;){
-        if(!reader){
-          if(index>=m.dataParts.length){row.done=true;row.loaded=total;paint();controller.close();return;}
-          const res=await nativeFetch('Build/'+m.dataParts[index].name+'?v='+m.buildId);
-          if(!res.ok){controller.error(new Error('Could not download '+m.dataParts[index].name+' ('+res.status+')'));return;}
-          reader=res.body.getReader();
-        }
-        const r=await reader.read();
-        if(r.done){reader=null;index++;continue;}
-        row.loaded+=r.value.length;paint();controller.enqueue(r.value);return;
+        if(cur>=parts.length){row.done=true;row.loaded=total;paint();controller.close();return;}
+        const p=parts[cur];
+        if(p.chunks.length){controller.enqueue(p.chunks.shift());return;}
+        if(p.err){controller.error(p.err);return;}
+        if(p.done){cur++;advancers.splice(0).forEach(r=>r());continue;}
+        await new Promise(r=>{p.wake=r;});
       }
     }
   });
